@@ -7,6 +7,7 @@ Toutes les fonctions sont incluses (sans licence) ; tout est calculé en local.
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import sys
@@ -16,13 +17,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from string import Template
 
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import (
+    QColor, QFont, QFontMetricsF, QIcon, QLinearGradient, QPainter, QPen,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog,
     QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
-    QMainWindow, QMessageBox, QProgressBar, QPushButton, QRadioButton, QSpinBox,
-    QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QMainWindow, QMessageBox, QProgressBar, QPushButton, QRadioButton, QSizePolicy,
+    QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 import analyzer
@@ -30,7 +33,7 @@ import clipper
 import config
 import subtitles
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 APP_TITLE = "Clip Cutter Auto — Découpe auto Shorts / TikTok / Reels"
 VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".ts", ".flv", ".wmv", ".mpg", ".mpeg"}
 
@@ -96,6 +99,249 @@ class ClipItem:
     percent: float = 0.0
     filepath: str = ""
     error: str = ""
+
+
+# --------------------------------------------------------------------------
+# Animated scissors banner (analysis + export feedback)
+# --------------------------------------------------------------------------
+
+class ScissorBanner(QWidget):
+    """Status banner: bold label, live percentage and animated scissors snipping along a film line."""
+
+    def __init__(self, idle_title: str, idle_subtitle: str, parent=None):
+        super().__init__(parent)
+        self._idle_title = idle_title
+        self._idle_subtitle = idle_subtitle
+        self._title = idle_title
+        self._subtitle = idle_subtitle
+        self._active = False
+        self._dark = False
+        self._percent = 0.0
+        self._target = 0.0
+        self._shown = 0.0
+        self._phase = 0.0
+        self.setMinimumHeight(92)
+        self.setMaximumHeight(96)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._timer = QTimer(self)
+        self._timer.setInterval(40)
+        self._timer.timeout.connect(self._tick)
+
+    def set_dark(self, dark: bool) -> None:
+        self._dark = bool(dark)
+        self.update()
+
+    def start(self, title: str, subtitle: str = "") -> None:
+        self._title = title
+        if subtitle:
+            self._subtitle = subtitle
+        self._active = True
+        self._percent = 0.0
+        self._target = 0.0
+        self._shown = 0.0
+        self._phase = 0.0
+        if not self._timer.isActive():
+            self._timer.start()
+        self.update()
+
+    def set_progress(self, percent: float, subtitle: str | None = None) -> None:
+        self._percent = max(0.0, min(100.0, float(percent or 0.0)))
+        self._target = self._percent / 100.0
+        if subtitle is not None:
+            self._subtitle = subtitle
+        if self._active and not self._timer.isActive():
+            self._timer.start()
+        self.update()
+
+    def set_subtitle(self, subtitle: str) -> None:
+        self._subtitle = subtitle
+        self.update()
+
+    def finish(self, subtitle: str = "", success: bool = True) -> None:
+        self._active = False
+        self._timer.stop()
+        self._title = self._idle_title
+        self._subtitle = subtitle or self._idle_subtitle
+        self._percent = 100.0 if success else 0.0
+        self._target = 1.0 if success else 0.0
+        self._shown = self._target
+        self.update()
+
+    def is_animating(self) -> bool:
+        return self._timer.isActive()
+
+    def _tick(self) -> None:
+        self._phase += 0.45
+        # Progress eases toward the target so the scissors never jump.
+        self._shown += (self._target - self._shown) * 0.14
+        if abs(self._target - self._shown) < 0.002:
+            self._shown = self._target
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        w = float(self.width())
+        h = float(self.height())
+
+        if self._dark:
+            c_bg1, c_bg2 = QColor("#152b20"), QColor("#0c1b14")
+            c_text, c_muted, c_accent = QColor("#effaf3"), QColor("#9ab8a8"), QColor("#ff5d7b")
+            c_border = QColor(255, 93, 123, 150) if self._active else QColor(130, 200, 160, 58)
+            c_strip = QColor(255, 255, 255, 36)
+            c_pill = QColor(255, 93, 123, 42)
+        else:
+            c_bg1, c_bg2 = QColor("#ffffff"), QColor("#eef9f0")
+            c_text, c_muted, c_accent = QColor("#142a1b"), QColor("#4d6a58"), QColor("#d6284a")
+            c_border = QColor(214, 40, 74, 165) if self._active else QColor(30, 110, 60, 64)
+            c_strip = QColor(20, 80, 40, 46)
+            c_pill = QColor(214, 40, 74, 36)
+
+        rect = QRectF(1.0, 1.0, w - 2.0, h - 2.0)
+        grad = QLinearGradient(0.0, 0.0, w, h)
+        grad.setColorAt(0.0, c_bg1)
+        grad.setColorAt(1.0, c_bg2)
+        p.setPen(QPen(c_border, 1.6))
+        p.setBrush(grad)
+        p.drawRoundedRect(rect, 16, 16)
+
+        # Accent bar on the left edge.
+        if self._active:
+            bar_rect = QRectF(12.0, 16.0, 4.5, h - 32.0)
+            p.setPen(Qt.NoPen)
+            p.setBrush(c_accent)
+            p.drawRoundedRect(bar_rect, 2.25, 2.25)
+
+        left = 28.0 if self._active else 22.0
+
+        # Title.
+        title_font = QFont("Segoe UI")
+        title_font.setPixelSize(15)
+        title_font.setWeight(QFont.Bold)
+        title_font.setLetterSpacing(QFont.AbsoluteSpacing, 1.1)
+        p.setFont(title_font)
+        p.setPen(c_accent if self._active else c_text)
+        p.drawText(QPointF(left, 31.0), self._title)
+
+        # Subtitle (clipped so it never collides with the percentage block).
+        right_block = 118.0 if self._active else 12.0
+        p.setFont(self._subtitle_font())
+        p.setPen(c_muted)
+        metrics = QFontMetricsF(p.font())
+        avail = max(60.0, w - left - right_block - 18.0)
+        subtitle = metrics.elidedText(self._subtitle, Qt.ElideRight, avail)
+        p.drawText(QPointF(left, 52.0), subtitle)
+
+        # Percentage block (active only).
+        if self._active:
+            pct_font = QFont("Segoe UI")
+            pct_font.setPixelSize(30)
+            pct_font.setWeight(QFont.Black)
+            p.setFont(pct_font)
+            p.setPen(c_accent)
+            pct_text = f"{self._percent:.0f} %"
+            pct_metrics = QFontMetricsF(pct_font)
+            pct_w = pct_metrics.horizontalAdvance(pct_text)
+            p.drawText(QPointF(w - 22.0 - pct_w, 40.0), pct_text)
+
+            cap_font = QFont("Segoe UI")
+            cap_font.setPixelSize(9)
+            cap_font.setWeight(QFont.Bold)
+            cap_font.setLetterSpacing(QFont.AbsoluteSpacing, 1.4)
+            p.setFont(cap_font)
+            p.setPen(c_muted)
+            cap = "EN COURS"
+            cap_w = QFontMetricsF(cap_font).horizontalAdvance(cap)
+            p.drawText(QPointF(w - 22.0 - cap_w, 55.0), cap)
+
+            # Small pulsing live dot beside the title.
+            pulse = 0.5 + 0.5 * (0.5 + 0.5 * math.sin(self._phase * 1.6))
+            dot = QColor(c_accent)
+            dot.setAlphaF(0.35 + 0.65 * pulse)
+            p.setPen(Qt.NoPen)
+            p.setBrush(dot)
+            tm = QFontMetricsF(title_font)
+            dot_x = left + tm.horizontalAdvance(self._title) + 14.0
+            p.drawEllipse(QPointF(dot_x, 25.5), 4.2, 4.2)
+
+        # Film strip / cut line.
+        strip_y = h - 20.0
+        x0 = left
+        x1 = w - 22.0
+
+        p.setPen(QPen(c_strip, 2.0, Qt.DashLine, Qt.RoundCap))
+        p.drawLine(QPointF(x0, strip_y), QPointF(x1, strip_y))
+
+        # Cut section behind the scissors.
+        frac = max(0.0, min(1.0, self._shown))
+        cut_x = x0 + (x1 - x0 - 44.0) * frac + (22.0 if self._active else 0.0)
+        if self._active or frac > 0.0:
+            p.setPen(QPen(c_accent, 2.6, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(x0, strip_y), QPointF(max(x0, cut_x), strip_y))
+
+        if self._active:
+            # Cut notches already made behind the scissors.
+            p.setPen(QPen(c_accent, 2.0, Qt.SolidLine, Qt.RoundCap))
+            for k in range(4):
+                nx = cut_x - 8.0 - k * 9.0
+                if nx <= x0:
+                    break
+                alpha = int(210 - k * 45)
+                notch = QColor(c_accent)
+                notch.setAlpha(max(0, alpha))
+                p.setPen(QPen(notch, 2.0, Qt.SolidLine, Qt.RoundCap))
+                p.drawLine(QPointF(nx, strip_y - 5.0), QPointF(nx, strip_y + 5.0))
+            self._draw_scissors(p, cut_x + 10.0, strip_y, c_accent, c_text)
+        else:
+            # Parked scissors, muted.
+            parked = QColor(c_muted)
+            parked.setAlpha(150)
+            self._draw_scissors(p, x0 + 16.0, strip_y, parked, parked, static=True)
+
+        p.end()
+
+    @staticmethod
+    def _subtitle_font() -> QFont:
+        f = QFont("Segoe UI")
+        f.setPixelSize(12)
+        f.setWeight(QFont.DemiBold)
+        return f
+
+    def _draw_scissors(self, p: QPainter, cx: float, cy: float, c_pen: QColor,
+                       c_bolt: QColor, static: bool = False) -> None:
+        """Vector scissors: two blades + ring handles, snip chatter driven by _phase."""
+        p.save()
+        p.translate(cx, cy)
+        if not static:
+            # Little sideways shimmy while walking the strip.
+            p.translate(0.0, 1.6 * math.sin(self._phase * 2.2))
+
+        if static:
+            open_deg = 12.0
+        else:
+            # Snip chatter: blades close/open quickly, "coup-coup-coup".
+            open_deg = 7.0 + 15.0 * (0.5 + 0.5 * math.sin(self._phase * 3.2))
+        angle = math.radians(open_deg)
+        blade_len = 20.0
+
+        pen = QPen(c_pen, 3.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        # Blades (pointing right).
+        for sign in (-1.0, 1.0):
+            tip = QPointF(blade_len * math.cos(angle), sign * blade_len * math.sin(angle))
+            p.drawLine(QPointF(0.0, 0.0), tip)
+        # Handles (rings behind the pivot).
+        for sign in (-1.0, 1.0):
+            ring_center = QPointF(-8.5, sign * 5.4)
+            p.setPen(QPen(c_pen, 2.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.drawEllipse(ring_center, 4.6, 4.6)
+            p.drawLine(QPointF(-1.0, sign * 0.8), QPointF(-4.4, sign * 3.6))
+        # Pivot bolt.
+        p.setPen(Qt.NoPen)
+        p.setBrush(c_bolt)
+        p.drawEllipse(QPointF(0.0, 0.0), 2.2, 2.2)
+        p.restore()
 
 
 # --------------------------------------------------------------------------
@@ -235,6 +481,10 @@ class MainWindow(QMainWindow):
         logo = QLabel("CLIP\nCUTTER")
         logo.setObjectName("logo")
         side.addWidget(logo)
+        brand_bar = QFrame()
+        brand_bar.setObjectName("brandBar")
+        brand_bar.setFixedSize(42, 5)
+        side.addWidget(brand_bar)
         tag = QLabel("Découpe auto Shorts / TikTok")
         tag.setObjectName("tagline")
         side.addWidget(tag)
@@ -441,7 +691,13 @@ class MainWindow(QMainWindow):
         self.overlay_edit.editingFinished.connect(self._on_option_changed)
         layout.addWidget(options_card)
 
-        # Progress + tip
+        # Animated status banner + compact progress row
+        self.analyze_banner = ScissorBanner(
+            "PRÊT À ANALYSER",
+            "Ajoutez une vidéo puis cliquez sur Analyser — les ciseaux entrent en piste.",
+        )
+        layout.addWidget(self.analyze_banner)
+
         status_row = QHBoxLayout()
         status_row.setSpacing(12)
         self.analyze_bar = QProgressBar()
@@ -555,6 +811,12 @@ class MainWindow(QMainWindow):
         self.clips_status.setObjectName("statusLine")
         c.addWidget(self.clips_status)
 
+        self.export_banner = ScissorBanner(
+            "PRÊT À DÉCOUPER",
+            "Cochez vos clips puis cliquez sur Exporter la sélection.",
+        )
+        c.addWidget(self.export_banner)
+
         self.clips_table = QTableWidget(0, 8)
         self.clips_table.setHorizontalHeaderLabels(
             ["#", "Début", "Fin", "Durée", "Score", "Motif", "État", "Fichier"]
@@ -564,7 +826,7 @@ class MainWindow(QMainWindow):
         self.clips_table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.clips_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.clips_table.verticalHeader().setVisible(False)
-        self.clips_table.verticalHeader().setDefaultSectionSize(38)
+        self.clips_table.verticalHeader().setDefaultSectionSize(42)
         header = self.clips_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         for col in (1, 2, 3, 4):
@@ -621,7 +883,7 @@ class MainWindow(QMainWindow):
         self.history_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.history_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.history_table.verticalHeader().setVisible(False)
-        self.history_table.verticalHeader().setDefaultSectionSize(36)
+        self.history_table.verticalHeader().setDefaultSectionSize(40)
         hh = self.history_table.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(1, QHeaderView.Stretch)
@@ -818,6 +1080,10 @@ class MainWindow(QMainWindow):
         self.radio_dark.blockSignals(False)
         self.radio_light.blockSignals(False)
         self._recolor_states()
+        if hasattr(self, "analyze_banner"):
+            self.analyze_banner.set_dark(self.current_theme == "dark")
+        if hasattr(self, "export_banner"):
+            self.export_banner.set_dark(self.current_theme == "dark")
 
     def _toggle_theme(self) -> None:
         self.settings["theme"] = "dark" if self.current_theme == "light" else "light"
@@ -983,6 +1249,10 @@ class MainWindow(QMainWindow):
         self.analyze_bar.setValue(0)
         self.analyze_status.setText("Analyse en cours…")
         self.clips_status.setText("Analyse en cours…")
+        self.analyze_banner.start(
+            "ANALYSE EN COURS",
+            "Analyse de l'énergie audio et des scènes — coup, coup, coup !",
+        )
         self.analyze_worker = AnalyzeWorker(
             self.source_path, int(self.settings["count"]), float(self.settings["duration"]),
             mode, self.settings["sensitivity"], self.analyze_cancel, self,
@@ -996,6 +1266,7 @@ class MainWindow(QMainWindow):
     def _on_analyze_progress(self, pct: float, text: str) -> None:
         self.analyze_bar.setValue(int(max(0, min(100, pct))))
         self.analyze_status.setText(text)
+        self.analyze_banner.set_progress(pct, f"{text} — coup, coup, coup !")
 
     def _finish_analyze_ui(self) -> None:
         self.analyze_btn.setEnabled(True)
@@ -1016,6 +1287,7 @@ class MainWindow(QMainWindow):
         count = len(self.clips)
         self.analyze_bar.setValue(100)
         self.analyze_status.setText(f"{count} moment(s) fort(s) détecté(s).")
+        self.analyze_banner.finish(f"{count} moment(s) fort(s) détecté(s) — prêt à découper.", success=True)
         self.clips_status.setText(
             f"{count} clip(s) proposé(s) pour « {result.info.title} » — cochez puis exportez."
             if count else "Aucun moment fort trouvé — ajoutez un clip manuel ou changez de mode."
@@ -1026,12 +1298,14 @@ class MainWindow(QMainWindow):
     def _on_analyze_failed(self, message: str) -> None:
         self._finish_analyze_ui()
         self.analyze_status.setText("Échec de l'analyse.")
+        self.analyze_banner.finish("Analyse interrompue — vérifiez le fichier source.", success=False)
         self.analyze_worker = None
         QMessageBox.warning(self, "Clip Cutter Auto", "L'analyse a échoué :\n" + message)
 
     def _on_analyze_cancelled(self) -> None:
         self._finish_analyze_ui()
         self.analyze_status.setText("Analyse annulée.")
+        self.analyze_banner.finish("Analyse annulée.", success=False)
         self.analyze_worker = None
 
     # ------------------------------------------------------------------
@@ -1233,6 +1507,10 @@ class MainWindow(QMainWindow):
         self.export_bar.setValue(0)
         self.export_label.setText(f"Export de {len(jobs)} clip(s)…")
         self.clips_status.setText(f"Export en cours — {len(jobs)} clip(s) vers {out_dir}")
+        self.export_banner.start(
+            "DÉCOUPAGE EN COURS",
+            f"Export de {len(jobs)} clip(s) — coup, coup, coup !",
+        )
         self._rebuild_clips_table()
         self.export_worker = ExportWorker(jobs, options, self.export_cancel, self)
         self.export_worker.clipProgress.connect(self._on_clip_progress)
@@ -1265,6 +1543,11 @@ class MainWindow(QMainWindow):
         overall = ((done_count * 100.0) + avg) / max(1, total)
         self.export_bar.setValue(int(max(0, min(100, overall))))
         self.export_label.setText(f"Export clip {clip_id} — {pct:.0f} %")
+        done_now = done_count + (1 if clip.state == "running" and pct >= 99 else 0)
+        self.export_banner.set_progress(
+            overall,
+            f"Clip {min(total, done_now + 1)}/{total} — {clip.percent:.0f} % — coup, coup, coup !",
+        )
 
     def _on_clip_finished(self, clip_id: int, state: str, payload: str) -> None:
         row = self._clip_row(clip_id)
@@ -1294,6 +1577,10 @@ class MainWindow(QMainWindow):
             parts.append(f"{len(cancelled)} annulé(s)")
         self.export_label.setText(" · ".join(parts) + ".")
         self.clips_status.setText(self.export_label.text() + f" Dossier : {self.settings.get('output_dir', '')}")
+        self.export_banner.finish(
+            " · ".join(parts) + f" — dossier : {self.settings.get('output_dir', '')}",
+            success=bool(done) and not errors and not cancelled,
+        )
         self._update_stats()
         if done:
             entry = {
@@ -1314,6 +1601,7 @@ class MainWindow(QMainWindow):
         self.export_cancel.set()
         self.cancel_export_btn.setEnabled(False)
         self.export_label.setText("Annulation en cours…")
+        self.export_banner.set_subtitle("Annulation en cours — coup, coup, coup !")
         self.cancel_export_btn.setEnabled(True)
 
     # ------------------------------------------------------------------
@@ -1418,128 +1706,163 @@ class MainWindow(QMainWindow):
 # --------------------------------------------------------------------------
 
 _CSS_TEMPLATE = """
-* { font-family: "Segoe UI", system-ui, sans-serif; }
-QMainWindow, QWidget { background: $bg; color: $text; font-size: 13px; }
+* { font-family: "Segoe UI", system-ui, sans-serif; font-weight: 700; }
+QMainWindow { background: $bg; }
+QWidget { background: transparent; color: $text; font-size: 13px; font-weight: 600; }
+QWidget#content { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 $bg, stop:0.55 $bg2, stop:1 $bg); }
 QLabel { background: transparent; }
-#sidebar { background: $sidebar; border-right: 1px solid $border; }
-#content { background: $bg; }
-#logo { font-size: 21px; font-weight: 900; letter-spacing: 3px; color: $text; }
-#tagline { font-size: 11px; color: $muted; letter-spacing: 0.4px; }
-#navBtn {
-  text-align: left; padding: 11px 12px; border: none; border-radius: 9px;
-  background: transparent; color: $nav_text; font-weight: 600; font-size: 13px;
+QFrame#sidebar {
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 $sidebar, stop:0.6 $sidebar, stop:1 $sidebar2);
+  border-right: 2px solid $border;
 }
-#navBtn:hover { background: $hover_bg; color: $text; }
-#navBtn:checked { background: $accent_bg; color: $accent; border-left: 3px solid $accent; padding-left: 9px; }
-#statsBox { background: $accent_bg_soft; border: 1px solid $accent_border; border-radius: 12px; }
-#statsCaption { font-size: 9px; letter-spacing: 1.2px; color: $muted; font-weight: 700; }
-#statsValue { font-size: 12px; font-weight: 700; color: $accent; }
-#pageTitle { font-size: 24px; font-weight: 800; letter-spacing: 0.3px; }
-#pageSub { font-size: 12.5px; color: $muted; }
-#card { background: $card; border: 1px solid $border; border-radius: 14px; }
-#cardTitle { font-size: 15px; font-weight: 700; }
-#cardDetail { color: $muted; font-size: 12px; }
-#fieldLabel { color: $muted; font-size: 11px; font-weight: 700; letter-spacing: 0.4px; }
-#engineCaption { font-family: Consolas, monospace; font-size: 10px; font-weight: 700; letter-spacing: 0.8px; color: $muted; }
+#logo { font-size: 24px; font-weight: 900; letter-spacing: 3px; color: $text; }
+#brandBar { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 $accent, stop:1 $progress2); border-radius: 2px; }
+#tagline { font-size: 11px; font-weight: 700; color: $muted; letter-spacing: 0.5px; }
+#navBtn {
+  text-align: left; padding: 12px 14px; border: none; border-radius: 10px;
+  background: transparent; color: $nav_text; font-weight: 700; font-size: 13.5px;
+}
+#navBtn:hover { background: $hover_bg; color: $accent; }
+#navBtn:checked {
+  background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 $accent_bg, stop:1 $accent_bg_soft);
+  color: $accent; border-left: 4px solid $accent; padding-left: 10px; font-weight: 900;
+}
+#statsBox { background: $accent_bg_soft; border: 1.5px solid $accent_border; border-radius: 13px; }
+#statsCaption { font-size: 9px; letter-spacing: 1.3px; color: $muted; font-weight: 800; }
+#statsValue { font-size: 12.5px; font-weight: 800; color: $accent; }
+#pageTitle { font-size: 27px; font-weight: 900; letter-spacing: 0.2px; color: $text; }
+#pageSub { font-size: 13px; font-weight: 600; color: $muted; }
+#card {
+  background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 $card, stop:1 $card2);
+  border: 1.5px solid $border; border-radius: 16px;
+}
+#cardTitle { font-size: 15.5px; font-weight: 800; color: $text; }
+#cardDetail { color: $muted; font-size: 12px; font-weight: 600; }
+#fieldLabel { color: $muted; font-size: 11px; font-weight: 800; letter-spacing: 0.6px; }
+#engineCaption { font-family: Consolas, monospace; font-size: 10px; font-weight: 800; letter-spacing: 0.9px; color: $muted; }
 QPushButton {
-  background: $btn_bg; color: $text; border: 1px solid $border_strong;
-  border-radius: 9px; padding: 8px 13px; font-weight: 600;
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 $btn_bg, stop:1 $btn_bg2);
+  color: $text; border: 1.5px solid $border_strong; border-radius: 10px;
+  padding: 9px 15px; font-weight: 700; font-size: 13px;
 }
 QPushButton:hover { background: $btn_hover; border-color: $border_hover; }
+QPushButton:pressed { padding-top: 10px; padding-bottom: 8px; }
 QPushButton:disabled { color: $disabled; background: $btn_disabled; border-color: $border; }
-#primary { background: $accent; color: $accent_text; border: none; font-weight: 800; }
-#primary:hover { background: $accent_hover; }
-#primary:disabled { background: $accent_disabled; color: $disabled; }
+#primary {
+  background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 $accent, stop:1 $accent_hover);
+  color: $accent_text; border: 1.5px solid $accent; font-weight: 900; font-size: 13.5px; padding: 10px 18px;
+}
+#primary:hover {
+  background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 $accent_hover, stop:1 $accent_hover2);
+  border-color: $accent_hover2;
+}
+#primary:pressed { padding-top: 11px; padding-bottom: 9px; }
+#primary:disabled { background: $accent_disabled; border-color: $accent_disabled; color: #ffffff; }
 #danger { color: $danger_text; border-color: $danger_border; background: $danger_bg; }
-#danger:hover { background: $danger_bg_hover; }
-#ghost { background: transparent; color: $ghost_text; }
-#ghost:hover { background: $hover_bg; }
+#danger:hover { background: $danger_bg_hover; border-color: $danger_border; }
+#ghost { background: transparent; color: $ghost_text; font-weight: 700; }
+#ghost:hover { background: $hover_bg; color: $accent; border-color: $accent_border; }
 QLineEdit, QComboBox, QSpinBox {
-  background: $input; border: 1px solid $border_strong; border-radius: 9px;
-  padding: 8px 10px; color: $text; selection-background-color: $accent; selection-color: $accent_text;
+  background: $input; border: 1.5px solid $border_strong; border-radius: 10px;
+  padding: 9px 12px; color: $text; font-weight: 700;
+  selection-background-color: $accent; selection-color: $accent_text;
 }
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border-color: $accent_border; }
-#pathEdit { font-family: Consolas, monospace; font-size: 12px; }
-QComboBox::drop-down { border: none; width: 24px; }
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border: 2px solid $accent; padding: 8.5px 11.5px; }
+#pathEdit { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; font-weight: 600; }
+QComboBox::drop-down { border: none; width: 28px; }
 QComboBox QAbstractItemView {
-  background: $card; color: $text; border: 1px solid $border_strong;
-  selection-background-color: $accent_bg; selection-color: $accent;
+  background: $card; color: $text; border: 1.5px solid $border_strong;
+  selection-background-color: $accent_bg; selection-color: $accent; font-weight: 700;
 }
-QCheckBox { spacing: 8px; color: $text; }
-QRadioButton { spacing: 8px; padding: 3px 0; }
-QProgressBar { background: $card; border: none; border-radius: 4px; }
-QProgressBar::chunk { background: $progress; border-radius: 4px; }
-#statusLine { color: $muted; font-size: 12px; }
+QCheckBox { spacing: 8px; color: $text; font-weight: 700; }
+QRadioButton { spacing: 8px; padding: 3px 0; font-weight: 700; }
+QProgressBar { background: $input; border: 1px solid $border; border-radius: 5px; }
+QProgressBar::chunk {
+  background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 $accent, stop:1 $progress2);
+  border-radius: 4px;
+}
+#statusLine { color: $muted; font-size: 12px; font-weight: 600; }
 QTableWidget {
-  background: $input; alternate-background-color: $alt_row; border: 1px solid $border;
-  border-radius: 11px; gridline-color: $gridline; color: $text;
+  background: $input; alternate-background-color: $alt_row; border: 1.5px solid $border;
+  border-radius: 12px; gridline-color: $gridline; color: $text;
   selection-background-color: $selection_bg; selection-color: $selection_text;
 }
+QTableWidget::item { padding: 7px 9px; font-weight: 700; }
 QHeaderView::section {
-  background: $card; color: $muted; border: none; border-bottom: 1px solid $border_strong;
-  padding: 8px 10px; font-family: Consolas, monospace; font-size: 10.5px; font-weight: 700;
-  letter-spacing: 0.8px;
+  background: $header_bg; color: $muted; border: none; border-bottom: 2px solid $border_strong;
+  padding: 10px 10px; font-size: 11px; font-weight: 900; letter-spacing: 0.9px;
 }
-QTableWidget::item { padding: 6px 8px; }
-QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
-QScrollBar::handle:vertical { background: $scroll; border-radius: 4px; min-height: 30px; }
+QTableCornerButton::section { background: $header_bg; border: none; border-bottom: 2px solid $border_strong; }
+QScrollBar:vertical { background: transparent; width: 11px; margin: 2px; }
+QScrollBar::handle:vertical { background: $scroll; border-radius: 5px; min-height: 32px; }
 QScrollBar::handle:vertical:hover { background: $scroll_hover; }
 QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
-QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
-QScrollBar::handle:horizontal { background: $scroll; border-radius: 4px; min-width: 30px; }
-QToolTip { background: $card; color: $text; border: 1px solid $border_strong; padding: 5px 7px; }
+QScrollBar:horizontal { background: transparent; height: 11px; margin: 2px; }
+QScrollBar::handle:horizontal { background: $scroll; border-radius: 5px; min-width: 32px; }
+QScrollBar::handle:horizontal:hover { background: $scroll_hover; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+QToolTip { background: $card; color: $text; border: 1.5px solid $border_strong; padding: 6px 8px; font-weight: 700; }
 QMessageBox { background: $card; }
-#okLine { color: $ok_text; font-size: 12px; font-weight: 600; }
-#warnLine { color: $warn_text; font-size: 12px; }
-#footerBar { background: $card; border: 1px solid $border; border-radius: 10px; }
-#shieldBadge {
-  background: $protect_bg; color: $protect_text; border: 1px solid $protect_border;
-  border-radius: 999px; padding: 3px 10px; font-size: 10.5px; font-weight: 800; letter-spacing: 0.6px;
+QMessageBox QLabel { color: $text; font-weight: 600; }
+QDialog, QInputDialog { background: $card; }
+#okLine { color: $ok_text; font-size: 12px; font-weight: 800; }
+#warnLine { color: $warn_text; font-size: 12px; font-weight: 700; }
+#footerBar {
+  background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 $card, stop:1 $card2);
+  border: 1.5px solid $border; border-radius: 12px;
 }
-#footerNote { color: $muted; font-size: 11.5px; }
-#creditLabel { color: $text; font-size: 11.5px; font-weight: 700; }
+#shieldBadge {
+  background: $protect_bg; color: $protect_text; border: 1.5px solid $protect_border;
+  border-radius: 999px; padding: 4px 12px; font-size: 10.5px; font-weight: 900; letter-spacing: 0.7px;
+}
+#footerNote { color: $muted; font-size: 11.5px; font-weight: 600; }
+#creditLabel { color: $text; font-size: 11.5px; font-weight: 800; }
 """
 
 _PALETTES = {
     "light": {
-        "bg": "#eef9ef", "sidebar": "#f8fdf8", "card": "#ffffff", "text": "#152a1c",
-        "muted": "#566d5d", "disabled": "#9fb3a4", "border": "rgba(30,110,60,0.16)",
-        "border_strong": "rgba(30,110,60,0.28)", "border_hover": "rgba(30,110,60,0.48)",
-        "nav_text": "#33513d", "hover_bg": "rgba(214,40,74,0.08)",
-        "accent": "#d6284a", "accent_bg": "rgba(214,40,74,0.10)",
-        "accent_bg_soft": "rgba(214,40,74,0.07)", "accent_border": "rgba(214,40,74,0.40)",
-        "accent_text": "#ffffff", "accent_hover": "#e53a5b", "accent_disabled": "#e8b4bf",
-        "btn_bg": "#ffffff", "btn_hover": "#eaf7ec", "btn_disabled": "#f1f8f2",
-        "danger_text": "#b3182f", "danger_border": "rgba(179,24,47,0.35)",
-        "danger_bg": "rgba(179,24,47,0.06)", "danger_bg_hover": "rgba(179,24,47,0.14)",
-        "ghost_text": "#2f4a38", "input": "#ffffff", "alt_row": "#f5fbf5",
-        "selection_bg": "rgba(214,40,74,0.14)", "selection_text": "#152a1c",
-        "gridline": "rgba(30,110,60,0.08)", "progress": "#d6284a",
-        "scroll": "rgba(30,110,60,0.26)", "scroll_hover": "rgba(30,110,60,0.46)",
-        "ok_text": "#1d6b30",
-        "protect_bg": "rgba(34,140,60,0.10)", "protect_border": "rgba(34,140,60,0.32)",
-        "protect_text": "#1d6b30",
-        "warn_text": "#9a5b00",
+        "bg": "#e6f6e8", "bg2": "#f7fdf6", "sidebar": "#f8fdf8", "sidebar2": "#e7f5ea",
+        "card": "#ffffff", "card2": "#f1faf2", "header_bg": "#ebf7ed",
+        "text": "#10241a", "muted": "#4a6655", "disabled": "#9ab1a1",
+        "border": "rgba(22,105,55,0.20)", "border_strong": "rgba(22,105,55,0.34)",
+        "border_hover": "rgba(214,40,74,0.55)", "nav_text": "#2b4a38",
+        "hover_bg": "rgba(214,40,74,0.09)", "accent": "#d6284a",
+        "accent_hover": "#e63d5d", "accent_hover2": "#f05572",
+        "accent_bg": "rgba(214,40,74,0.12)", "accent_bg_soft": "rgba(214,40,74,0.06)",
+        "accent_border": "rgba(214,40,74,0.45)", "accent_text": "#ffffff",
+        "accent_disabled": "#e8bcc5",
+        "btn_bg": "#ffffff", "btn_bg2": "#eef8f0", "btn_hover": "#e1f3e4", "btn_disabled": "#f1f8f2",
+        "danger_text": "#b3182f", "danger_border": "rgba(179,24,47,0.40)",
+        "danger_bg": "rgba(179,24,47,0.07)", "danger_bg_hover": "rgba(179,24,47,0.16)",
+        "ghost_text": "#234634", "input": "#ffffff", "alt_row": "#f4fbf5",
+        "selection_bg": "rgba(214,40,74,0.15)", "selection_text": "#10241a",
+        "gridline": "rgba(22,105,55,0.09)", "progress": "#d6284a", "progress2": "#ff7b93",
+        "scroll": "rgba(22,105,55,0.28)", "scroll_hover": "rgba(22,105,55,0.48)",
+        "ok_text": "#17692d",
+        "protect_bg": "rgba(34,140,60,0.12)", "protect_border": "rgba(34,140,60,0.36)",
+        "protect_text": "#17692d", "warn_text": "#965a00",
     },
     "dark": {
-        "bg": "#08120d", "sidebar": "#0b1812", "card": "#0f2018", "text": "#e9f7ee",
-        "muted": "#86a595", "disabled": "#57705f", "border": "rgba(130,200,160,0.14)",
-        "border_strong": "rgba(130,200,160,0.28)", "border_hover": "rgba(130,200,160,0.5)",
-        "nav_text": "#93b0a0", "hover_bg": "rgba(255,80,110,0.08)",
-        "accent": "#ff4d6d", "accent_bg": "rgba(255,77,109,0.14)",
-        "accent_bg_soft": "rgba(255,77,109,0.07)", "accent_border": "rgba(255,77,109,0.42)",
-        "accent_text": "#ffffff", "accent_hover": "#ff6a86", "accent_disabled": "#5c2833",
-        "btn_bg": "#12261c", "btn_hover": "#1a3527", "btn_disabled": "#0d1c15",
+        "bg": "#07110c", "bg2": "#0d1c14", "sidebar": "#0a1610", "sidebar2": "#0c1d15",
+        "card": "#10221a", "card2": "#0c1a13", "header_bg": "#0c1b14",
+        "text": "#eef9f2", "muted": "#93b2a2", "disabled": "#5a7363",
+        "border": "rgba(135,205,165,0.18)", "border_strong": "rgba(135,205,165,0.32)",
+        "border_hover": "rgba(255,100,130,0.55)", "nav_text": "#9bb9a9",
+        "hover_bg": "rgba(255,85,115,0.10)", "accent": "#ff4d6d",
+        "accent_hover": "#ff6a86", "accent_hover2": "#ff8098",
+        "accent_bg": "rgba(255,77,109,0.15)", "accent_bg_soft": "rgba(255,77,109,0.08)",
+        "accent_border": "rgba(255,77,109,0.45)", "accent_text": "#ffffff",
+        "accent_disabled": "#5c2833",
+        "btn_bg": "#15291f", "btn_bg2": "#102118", "btn_hover": "#1c3829", "btn_disabled": "#0d1c15",
         "danger_text": "#ff9caa", "danger_border": "rgba(255,98,119,0.42)",
-        "danger_bg": "rgba(255,98,119,0.09)", "danger_bg_hover": "rgba(255,98,119,0.2)",
-        "ghost_text": "#a8c7b6", "input": "#07100b", "alt_row": "#0a1710",
-        "selection_bg": "rgba(255,77,109,0.20)", "selection_text": "#ffe7ec",
-        "gridline": "rgba(130,200,160,0.08)", "progress": "#ff4d6d",
-        "scroll": "rgba(130,200,160,0.24)", "scroll_hover": "rgba(130,200,160,0.42)",
+        "danger_bg": "rgba(255,98,119,0.10)", "danger_bg_hover": "rgba(255,98,119,0.22)",
+        "ghost_text": "#b3d1c1", "input": "#08130e", "alt_row": "#0d1d15",
+        "selection_bg": "rgba(255,77,109,0.22)", "selection_text": "#ffe9ed",
+        "gridline": "rgba(135,205,165,0.09)", "progress": "#ff4d6d", "progress2": "#ff8098",
+        "scroll": "rgba(135,205,165,0.26)", "scroll_hover": "rgba(135,205,165,0.45)",
         "ok_text": "#7fe0a6",
-        "protect_bg": "rgba(90,220,130,0.08)", "protect_border": "rgba(90,220,130,0.25)",
-        "protect_text": "#b5e8c2",
-        "warn_text": "#ffb84d",
+        "protect_bg": "rgba(90,220,130,0.10)", "protect_border": "rgba(90,220,130,0.30)",
+        "protect_text": "#b9ecc6", "warn_text": "#ffb84d",
     },
 }
 
@@ -1590,6 +1913,10 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("Clip Cutter Auto")
     app.setApplicationVersion(APP_VERSION)
+    base_font = QFont("Segoe UI")
+    base_font.setPixelSize(13)
+    base_font.setWeight(QFont.DemiBold)
+    app.setFont(base_font)
     icon = resource_path("assets", "icon.ico")
     if os.path.isfile(icon):
         app.setWindowIcon(QIcon(icon))

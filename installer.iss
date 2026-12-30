@@ -2,7 +2,7 @@
 ; Build: ISCC.exe installer.iss   (expects dist\ClipCutterAuto\ from PyInstaller)
 
 #define MyAppName "Clip Cutter Auto"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.0.1"
 #define MyAppPublisher "Sam Web Business Services (SWBS)"
 #define MyAppExeName "ClipCutterAuto.exe"
 
