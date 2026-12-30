@@ -440,6 +440,8 @@ def analyze(path: str, count: int = 5, target: float = 30.0, mode: str = "auto",
             cancel_event=cancel_event,
             on_progress=lambda p, t: report(min(40.0, p), t),
         )
+    if cancel_event is not None and cancel_event.is_set():
+        return AnalysisResult(info, [], energy, [])
     scene_times: list[float] = []
     if mode in ("auto", "scenes"):
         threshold = {"prudent": 0.40, "equilibre": 0.30, "intense": 0.22}.get(sensitivity, 0.30)

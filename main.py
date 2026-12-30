@@ -24,8 +24,9 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog,
     QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
-    QMainWindow, QMessageBox, QProgressBar, QPushButton, QRadioButton, QSizePolicy,
-    QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QMainWindow, QMessageBox, QProgressBar, QPushButton, QRadioButton, QScrollArea,
+    QSizePolicy, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QWidget,
 )
 
 import analyzer
@@ -33,7 +34,7 @@ import clipper
 import config
 import subtitles
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 APP_TITLE = "Clip Cutter Auto — Découpe auto Shorts / TikTok / Reels"
 VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".ts", ".flv", ".wmv", ".mpg", ".mpeg"}
 
@@ -169,6 +170,10 @@ class ScissorBanner(QWidget):
 
     def is_animating(self) -> bool:
         return self._timer.isActive()
+
+    def stop(self) -> None:
+        self._active = False
+        self._timer.stop()
 
     def _tick(self) -> None:
         self._phase += 0.45
@@ -535,7 +540,7 @@ class MainWindow(QMainWindow):
     def _build_cut_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(0, 0, 4, 0)
         layout.setSpacing(12)
 
         head = QVBoxLayout()
@@ -543,6 +548,7 @@ class MainWindow(QMainWindow):
         title.setObjectName("pageTitle")
         sub = QLabel("Déposez une vidéo longue : Clip Cutter Auto repère les moments forts et prépare des clips prêts à publier.")
         sub.setObjectName("pageSub")
+        sub.setWordWrap(True)
         head.addWidget(title)
         head.addWidget(sub)
         layout.addLayout(head)
@@ -575,6 +581,7 @@ class MainWindow(QMainWindow):
         sc.addLayout(row)
         self.info_label = QLabel("Aucune vidéo chargée. Formats acceptés : MP4, MKV, MOV, AVI, WebM, M4V…")
         self.info_label.setObjectName("cardDetail")
+        self.info_label.setWordWrap(True)
         sc.addWidget(self.info_label)
         layout.addWidget(source_card)
 
@@ -624,7 +631,7 @@ class MainWindow(QMainWindow):
         self.framing_combo = QComboBox()
         for label, key in (
             ("Rogner au centre", "crop"),
-            ("Fond flou (arrière-plan flouté)", "blur"),
+            ("Fond flou (arrière-plan)", "blur"),
             ("Original (sans recadrage)", "original"),
         ):
             self.framing_combo.addItem(label, key)
@@ -632,6 +639,10 @@ class MainWindow(QMainWindow):
         self.sensitivity_combo = QComboBox()
         for label, key in (("Prudente", "prudent"), ("Équilibrée", "equilibre"), ("Intense", "intense")):
             self.sensitivity_combo.addItem(label, key)
+
+        for widget in (self.mode_combo, self.count_spin, self.duration_spin, self.format_combo,
+                       self.framing_combo, self.sensitivity_combo):
+            widget.setMinimumHeight(38)
 
         grid.addWidget(field_label("Mode de détection"), 0, 0)
         grid.addWidget(self.mode_combo, 1, 0)
@@ -664,7 +675,13 @@ class MainWindow(QMainWindow):
         ):
             self.subs_combo.addItem(label, key)
         subs_col.addWidget(self.subs_combo)
+        self.subs_combo.setMinimumHeight(38)
         subs_row.addLayout(subs_col, 1)
+        for combo in (self.mode_combo, self.format_combo, self.framing_combo,
+                      self.sensitivity_combo, self.subs_combo):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(6)
+            combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
         self.subs_file_btn = QPushButton("Choisir le fichier…")
         self.subs_file_btn.setCursor(Qt.PointingHandCursor)
@@ -673,12 +690,14 @@ class MainWindow(QMainWindow):
         oc.addLayout(subs_row)
         self.sub_file_label = QLabel("Aucun fichier de sous-titres sélectionné.")
         self.sub_file_label.setObjectName("cardDetail")
+        self.sub_file_label.setWordWrap(True)
         oc.addWidget(self.sub_file_label)
 
         title_col = QVBoxLayout()
         title_col.setSpacing(4)
         title_col.addWidget(field_label("Titre incrusté (optionnel)"))
         self.overlay_edit = QLineEdit()
+        self.overlay_edit.setMinimumHeight(38)
         self.overlay_edit.setPlaceholderText("Ex. « INCROYABLE ! » — laissez vide pour aucun bandeau")
         title_col.addWidget(self.overlay_edit)
         oc.addLayout(title_col)
@@ -703,13 +722,20 @@ class MainWindow(QMainWindow):
         self.analyze_bar = QProgressBar()
         self.analyze_bar.setRange(0, 100)
         self.analyze_bar.setValue(0)
-        self.analyze_bar.setFixedHeight(8)
+        self.analyze_bar.setFixedHeight(10)
         self.analyze_bar.setTextVisible(False)
         self.analyze_bar.setMaximumWidth(320)
         self.analyze_status = QLabel("Prêt.")
         self.analyze_status.setObjectName("statusLine")
+        self.analyze_status.setWordWrap(True)
+        self.analyze_cancel_btn = QPushButton("Annuler l'analyse")
+        self.analyze_cancel_btn.setObjectName("danger")
+        self.analyze_cancel_btn.setCursor(Qt.PointingHandCursor)
+        self.analyze_cancel_btn.clicked.connect(self._cancel_analysis)
+        self.analyze_cancel_btn.setVisible(False)
         status_row.addWidget(self.analyze_bar)
         status_row.addWidget(self.analyze_status, 1)
+        status_row.addWidget(self.analyze_cancel_btn)
         layout.addLayout(status_row)
 
         tip = QLabel("Astuce : 9:16 + sous-titres incrustés = prêt pour Shorts, TikTok et Reels. "
@@ -718,7 +744,14 @@ class MainWindow(QMainWindow):
         tip.setWordWrap(True)
         layout.addWidget(tip)
         layout.addStretch(1)
-        return page
+
+        scroll = QScrollArea()
+        scroll.setObjectName("pageScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setWidget(page)
+        return scroll
 
     def _load_options_into_ui(self) -> None:
         s = self.settings
@@ -750,7 +783,10 @@ class MainWindow(QMainWindow):
             if subtitles.whisper_available():
                 self.sub_file_label.setText("Whisper local détecté — transcription automatique de chaque clip.")
             else:
-                self.sub_file_label.setText("Whisper local non installé : export possible avec un fichier .srt/.vtt à la place.")
+                self.sub_file_label.setText(
+                    "Whisper local non installé — l'export se fera sans sous-titres "
+                    "(ou choisissez « Fichier SRT / VTT… »)."
+                )
         else:
             self.sub_file_label.setText("Aucun fichier de sous-titres sélectionné.")
 
@@ -758,7 +794,7 @@ class MainWindow(QMainWindow):
     def _build_clips_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(0, 0, 4, 0)
         layout.setSpacing(12)
 
         head = QVBoxLayout()
@@ -766,6 +802,7 @@ class MainWindow(QMainWindow):
         title.setObjectName("pageTitle")
         sub = QLabel("Cochez les moments à exporter. Double-cliquez sur Début ou Fin pour ajuster, ou ajoutez un clip manuel.")
         sub.setObjectName("pageSub")
+        sub.setWordWrap(True)
         head.addWidget(title)
         head.addWidget(sub)
         layout.addLayout(head)
@@ -809,6 +846,7 @@ class MainWindow(QMainWindow):
 
         self.clips_status = QLabel("Aucun clip — analysez une vidéo dans l'onglet Découper.")
         self.clips_status.setObjectName("statusLine")
+        self.clips_status.setWordWrap(True)
         c.addWidget(self.clips_status)
 
         self.export_banner = ScissorBanner(
@@ -825,16 +863,15 @@ class MainWindow(QMainWindow):
         self.clips_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.clips_table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.clips_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.clips_table.setWordWrap(False)
+        self.clips_table.setMinimumHeight(150)
         self.clips_table.verticalHeader().setVisible(False)
-        self.clips_table.verticalHeader().setDefaultSectionSize(42)
+        self.clips_table.verticalHeader().setDefaultSectionSize(40)
         header = self.clips_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        for col in (1, 2, 3, 4):
+        for col in (0, 1, 2, 3, 4, 5, 6):
             header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(5, QHeaderView.Interactive)
-        header.setSectionResizeMode(6, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(7, QHeaderView.Stretch)
-        self.clips_table.setColumnWidth(5, 170)
+        self.clips_table.setColumnWidth(5, 180)
         self.clips_table.itemChanged.connect(self._on_clip_item_changed)
         self.clips_table.cellDoubleClicked.connect(self._on_clip_double_clicked)
         c.addWidget(self.clips_table, 1)
@@ -853,7 +890,15 @@ class MainWindow(QMainWindow):
         prog_row.addWidget(self.export_label, 1)
         c.addLayout(prog_row)
         layout.addWidget(card, 1)
-        return page
+        layout.addStretch(0)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("pageScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setWidget(page)
+        return scroll
 
     # ---- history page ----
     def _build_history_page(self) -> QWidget:
@@ -867,6 +912,7 @@ class MainWindow(QMainWindow):
         title.setObjectName("pageTitle")
         sub = QLabel("Vos exports terminés, conservés localement.")
         sub.setObjectName("pageSub")
+        sub.setWordWrap(True)
         head.addWidget(title)
         head.addWidget(sub)
         layout.addLayout(head)
@@ -921,6 +967,7 @@ class MainWindow(QMainWindow):
         title.setObjectName("pageTitle")
         sub = QLabel("Apparence, dossier de sortie, qualité d'export et moteurs.")
         sub.setObjectName("pageSub")
+        sub.setWordWrap(True)
         head.addWidget(title)
         head.addWidget(sub)
         layout.addLayout(head)
@@ -989,6 +1036,10 @@ class MainWindow(QMainWindow):
         for key in config.WHISPER_MODELS:
             self.whisper_combo.addItem(key, key)
         self._set_combo(self.whisper_combo, self.settings.get("whisper_model", "small"))
+        for combo in (self.quality_combo, self.whisper_combo):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(6)
+            combo.setMinimumHeight(38)
         q_row.addWidget(q_lbl)
         q_row.addWidget(self.quality_combo, 1)
         q_row.addSpacing(12)
@@ -1246,6 +1297,8 @@ class MainWindow(QMainWindow):
         self.analyze_cancel = threading.Event()
         self.analyze_btn.setEnabled(False)
         self.browse_btn.setEnabled(False)
+        self.analyze_cancel_btn.setEnabled(True)
+        self.analyze_cancel_btn.setVisible(True)
         self.analyze_bar.setValue(0)
         self.analyze_status.setText("Analyse en cours…")
         self.clips_status.setText("Analyse en cours…")
@@ -1268,9 +1321,19 @@ class MainWindow(QMainWindow):
         self.analyze_status.setText(text)
         self.analyze_banner.set_progress(pct, f"{text} — coup, coup, coup !")
 
+    def _cancel_analysis(self) -> None:
+        if self.analyze_worker is None or not self.analyze_worker.isRunning():
+            return
+        self.analyze_cancel.set()
+        self.analyze_cancel_btn.setEnabled(False)
+        self.analyze_status.setText("Annulation en cours…")
+        self.analyze_banner.set_subtitle("Annulation de l'analyse en cours…")
+
     def _finish_analyze_ui(self) -> None:
         self.analyze_btn.setEnabled(True)
         self.browse_btn.setEnabled(True)
+        self.analyze_cancel_btn.setVisible(False)
+        self.analyze_cancel_btn.setEnabled(True)
 
     def _on_analyze_done(self, result: analyzer.AnalysisResult) -> None:
         self._finish_analyze_ui()
@@ -1330,8 +1393,19 @@ class MainWindow(QMainWindow):
                 state_label = state_text.get(clip.state, "Prêt")
                 if clip.state == "running":
                     state_label += f" {clip.percent:.0f} %"
-                self.clips_table.setItem(row, 6, QTableWidgetItem(state_label))
-                self.clips_table.setItem(row, 7, QTableWidgetItem(os.path.basename(clip.filepath) if clip.filepath else ""))
+                state_item = QTableWidgetItem(state_label)
+                if clip.state == "error" and clip.error:
+                    state_item.setToolTip(clip.error)
+                self.clips_table.setItem(row, 6, state_item)
+                file_text = os.path.basename(clip.filepath) if clip.filepath else ""
+                if clip.state == "error" and clip.error:
+                    file_text = "Erreur : " + clip.error
+                file_item = QTableWidgetItem(file_text)
+                if clip.state == "error" and clip.error:
+                    file_item.setToolTip(clip.error)
+                elif clip.filepath:
+                    file_item.setToolTip(clip.filepath)
+                self.clips_table.setItem(row, 7, file_item)
         finally:
             self._building_clips = False
         self._recolor_states()
@@ -1349,9 +1423,17 @@ class MainWindow(QMainWindow):
             item = self.clips_table.item(row, 6)
             if item is not None:
                 item.setText(state_label)
+                item.setToolTip(clip.error if clip.state == "error" and clip.error else "")
             file_item = self.clips_table.item(row, 7)
             if file_item is not None:
-                file_item.setText(os.path.basename(clip.filepath) if clip.filepath else "")
+                file_text = os.path.basename(clip.filepath) if clip.filepath else ""
+                if clip.state == "error" and clip.error:
+                    file_text = "Erreur : " + clip.error
+                file_item.setText(file_text)
+                if clip.state == "error" and clip.error:
+                    file_item.setToolTip(clip.error)
+                elif clip.filepath:
+                    file_item.setToolTip(clip.filepath)
         finally:
             self._building_clips = False
         self._recolor_states()
@@ -1361,6 +1443,11 @@ class MainWindow(QMainWindow):
             return
         row = item.row()
         if 0 <= row < len(self.clips):
+            if self.export_worker is not None and self.export_worker.isRunning():
+                self._building_clips = True
+                item.setCheckState(Qt.Checked if self.clips[row].selected else Qt.Unchecked)
+                self._building_clips = False
+                return
             self.clips[row].selected = item.checkState() == Qt.Checked
             self._update_stats()
 
@@ -1401,6 +1488,8 @@ class MainWindow(QMainWindow):
 
     def _toggle_select_all(self) -> None:
         if not self.clips:
+            return
+        if self.export_worker is not None and self.export_worker.isRunning():
             return
         target = not all(c.selected for c in self.clips)
         for clip in self.clips:
@@ -1489,13 +1578,31 @@ class MainWindow(QMainWindow):
         if not jobs:
             QMessageBox.information(self, "Clip Cutter Auto", "Cochez au moins un clip à exporter.")
             return
+        subs_mode = self.settings.get("subs_mode", "none")
+        sub_file = self.settings.get("sub_file", "")
+        if subs_mode == "whisper" and not subtitles.whisper_available():
+            # Whisper absent du build : on exporte proprement sans sous-titres plutôt que d'échouer.
+            subs_mode = "none"
+        if subs_mode == "file" and (not sub_file or not os.path.isfile(sub_file)):
+            QMessageBox.warning(
+                self, "Clip Cutter Auto",
+                "Le fichier de sous-titres est introuvable.\n"
+                "Choisissez un fichier .srt / .vtt dans l'onglet Découper, ou passez « Sous-titres incrustés » sur « Aucun ».",
+            )
+            return
+        for clip in self.clips:
+            if clip.selected:
+                clip.state = "ready"
+                clip.percent = 0.0
+                clip.filepath = ""
+                clip.error = ""
         source_w = self.media_info.width if self.media_info else 1920
         source_h = self.media_info.height if self.media_info else 1080
         options = clipper.ExportOptions(
             source_path=self.source_path,
             fmt=self.settings["format"], framing=self.settings["framing"],
-            quality=self.settings["quality"], subs_mode=self.settings["subs_mode"],
-            sub_file=self.settings.get("sub_file", ""),
+            quality=self.settings["quality"], subs_mode=subs_mode,
+            sub_file=sub_file,
             whisper_model=self.settings.get("whisper_model", "small"),
             overlay_title=self.settings.get("overlay_title", ""),
             output_dir=out_dir, source_width=source_w, source_height=source_h,
@@ -1503,7 +1610,11 @@ class MainWindow(QMainWindow):
         options.source_path = self.source_path
         self.export_cancel = threading.Event()
         self.export_btn.setEnabled(False)
+        self.cancel_export_btn.setEnabled(True)
         self.cancel_export_btn.setVisible(True)
+        self.select_all_btn.setEnabled(False)
+        self.add_manual_btn.setEnabled(False)
+        self.remove_btn.setEnabled(False)
         self.export_bar.setValue(0)
         self.export_label.setText(f"Export de {len(jobs)} clip(s)…")
         self.clips_status.setText(f"Export en cours — {len(jobs)} clip(s) vers {out_dir}")
@@ -1566,6 +1677,10 @@ class MainWindow(QMainWindow):
     def _on_all_exported(self) -> None:
         self.export_btn.setEnabled(True)
         self.cancel_export_btn.setVisible(False)
+        self.cancel_export_btn.setEnabled(True)
+        self.select_all_btn.setEnabled(True)
+        self.add_manual_btn.setEnabled(True)
+        self.remove_btn.setEnabled(True)
         done = [c for c in self.clips if c.state == "done"]
         errors = [c for c in self.clips if c.state == "error"]
         cancelled = [c for c in self.clips if c.state == "cancelled"]
@@ -1596,13 +1711,21 @@ class MainWindow(QMainWindow):
             config.save(self.settings)
             self._refresh_history_table()
         self.export_worker = None
+        if errors:
+            first = next((c.error for c in errors if c.error), "Erreur inconnue")
+            QMessageBox.warning(
+                self, "Clip Cutter Auto",
+                f"{len(errors)} clip(s) n'ont pas pu être exportés.\n\nDétail :\n{first}",
+            )
 
     def _cancel_export(self) -> None:
+        if self.export_worker is None or not self.export_worker.isRunning():
+            return
         self.export_cancel.set()
         self.cancel_export_btn.setEnabled(False)
         self.export_label.setText("Annulation en cours…")
-        self.export_banner.set_subtitle("Annulation en cours — coup, coup, coup !")
-        self.cancel_export_btn.setEnabled(True)
+        self.clips_status.setText("Annulation de l'export en cours…")
+        self.export_banner.set_subtitle("Annulation de l'export en cours…")
 
     # ------------------------------------------------------------------
     # History / opening paths
@@ -1693,6 +1816,9 @@ class MainWindow(QMainWindow):
         self._save_options()
         self.analyze_cancel.set()
         self.export_cancel.set()
+        for banner in (getattr(self, "analyze_banner", None), getattr(self, "export_banner", None)):
+            if banner is not None:
+                banner.stop()
         if self.analyze_worker is not None:
             self.analyze_worker.wait(2500)
         if self.export_worker is not None:
@@ -1710,6 +1836,8 @@ _CSS_TEMPLATE = """
 QMainWindow { background: $bg; }
 QWidget { background: transparent; color: $text; font-size: 13px; font-weight: 600; }
 QWidget#content { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 $bg, stop:0.55 $bg2, stop:1 $bg); }
+QScrollArea#pageScroll { background: transparent; border: none; }
+QScrollArea#pageScroll > QWidget > QWidget { background: transparent; }
 QLabel { background: transparent; }
 QFrame#sidebar {
   background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 $sidebar, stop:0.6 $sidebar, stop:1 $sidebar2);
@@ -1764,10 +1892,10 @@ QPushButton:disabled { color: $disabled; background: $btn_disabled; border-color
 #ghost:hover { background: $hover_bg; color: $accent; border-color: $accent_border; }
 QLineEdit, QComboBox, QSpinBox {
   background: $input; border: 1.5px solid $border_strong; border-radius: 10px;
-  padding: 9px 12px; color: $text; font-weight: 700;
+  padding: 8px 12px; min-height: 22px; color: $text; font-weight: 700;
   selection-background-color: $accent; selection-color: $accent_text;
 }
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border: 2px solid $accent; padding: 8.5px 11.5px; }
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border: 2px solid $accent; padding: 7.5px 11.5px; }
 #pathEdit { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; font-weight: 600; }
 QComboBox::drop-down { border: none; width: 28px; }
 QComboBox QAbstractItemView {

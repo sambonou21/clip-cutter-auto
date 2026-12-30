@@ -220,11 +220,23 @@ def export_clip(source: str, start: float, end: float, index: int, options: Expo
         except Exception:
             stderr_text = ""
         try:
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
+        except Exception:
+            pass
+        try:
             code = proc.wait(timeout=10)
         except Exception:
             proc.kill()
             code = -9
         if cancelled:
+            try:
+                if os.path.isfile(out_path):
+                    os.remove(out_path)
+            except OSError:
+                pass
             raise InterruptedError("Export annulé.")
         if code != 0 or not os.path.isfile(out_path) or os.path.getsize(out_path) < 1024:
             tail = (stderr_text or "").strip().splitlines()[-3:]
