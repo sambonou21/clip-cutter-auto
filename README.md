@@ -43,7 +43,7 @@ python -m venv .venv
 ## Build
 
 ```powershell
-.\build.ps1              # PyInstaller + installateur Inno -> installer\ClipCutterAuto-Setup-1.0.2.exe
+.\build.ps1              # PyInstaller + installateur Inno -> installer\ClipCutterAuto-Setup-1.0.3.exe
 .\build.ps1 -SkipInstaller
 ```
 

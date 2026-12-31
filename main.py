@@ -34,7 +34,7 @@ import clipper
 import config
 import subtitles
 
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 APP_TITLE = "Clip Cutter Auto — Découpe auto Shorts / TikTok / Reels"
 VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".ts", ".flv", ".wmv", ".mpg", ".mpeg"}
 
